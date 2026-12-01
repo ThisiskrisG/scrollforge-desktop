@@ -1,48 +1,45 @@
-// Runs as a module worker: new Worker(new URL('./pyodide-worker.js', import.meta.url), { type: 'module' })
-import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v0.23.3/full/pyodide.mjs';
+let pyodide;
+const outputLimit = 128 * 1024;
+const indexURL = 'https://cdn.jsdelivr.net/pyodide/v0.23.3/full/';
 
-let pyodide = null;
-let initialized = false;
+async function initialize() {
+  const { loadPyodide } = await import('https://cdn.jsdelivr.net/pyodide/v0.23.3/full/pyodide.mjs');
+  return loadPyodide({ indexURL });
+}
 
-self.addEventListener('message', async (ev) => {
-  const msg = ev.data;
+self.addEventListener('message', async ({ data: code }) => {
+  const bytes = [];
+  let truncated = false;
+  const stream = { raw(byte) {
+    if (bytes.length < outputLimit) bytes.push(byte);
+    else truncated = true;
+  } };
+  const captured = () => new TextDecoder().decode(Uint8Array.from(bytes)) + (truncated ? '\n[Output truncated]' : '');
+  const withCaptured = (value) => {
+    const text = captured();
+    if (value === undefined) return text;
+    return text && !text.endsWith('\n') ? `${text}\n${value}` : `${text}${value}`;
+  };
+  const flush = () => {
+    pyodide?.runPython('__import__("sys").stdout.flush(); __import__("sys").stderr.flush()');
+  };
+
   try {
-    if (msg.type === 'init') {
-      if (!initialized) {
-        pyodide = await loadPyodide({
-          indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.23.3/full/'
-        });
-        // Example: mount OPFS or pre-load small packages if desired
-        initialized = true;
-      }
-      self.postMessage({ id: msg.id, type: 'inited' });
-    } else if (msg.type === 'run') {
-      if (!initialized) {
-        self.postMessage({ id: msg.id, type: 'error', error: 'Pyodide not initialized' });
-        return;
-      }
-      // run Python asynchronously and return the result (stringified)
-      try {
-        const result = await pyodide.runPythonAsync(msg.code);
-        self.postMessage({ id: msg.id, type: 'result', result: String(result) });
-      } catch (err) {
-        self.postMessage({ id: msg.id, type: 'error', error: String(err) });
-      }
-    } else if (msg.type === 'install') {
-      // micropip install example (async)
-      if (!initialized) {
-        self.postMessage({ id: msg.id, type: 'error', error: 'Pyodide not initialized' });
-        return;
-      }
-      try {
-        await pyodide.loadPackage('micropip');
-        await pyodide.runPythonAsync(`import micropip\nawait micropip.install("${msg.packageName}")`);
-        self.postMessage({ id: msg.id, type: 'installed', packageName: msg.packageName });
-      } catch (err) {
-        self.postMessage({ id: msg.id, type: 'error', error: String(err) });
-      }
+    pyodide ??= await initialize();
+    pyodide.setStdout(stream);
+    pyodide.setStderr(stream);
+    const result = await pyodide.runPythonAsync(code);
+    try {
+      flush();
+      self.postMessage({ type: 'result', text: withCaptured(result) });
+    } finally {
+      if (result instanceof pyodide.ffi.PyProxy) result.destroy();
     }
-  } catch (err) {
-    self.postMessage({ id: msg?.id, type: 'error', error: String(err) });
+  } catch (error) {
+    try {
+      flush();
+    } catch {
+    }
+    self.postMessage({ type: 'error', text: withCaptured(error) });
   }
 });
