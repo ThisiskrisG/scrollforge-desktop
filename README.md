@@ -2,6 +2,8 @@
 
 A modern cross-platform desktop IDE featuring real Python execution via Pyodide (WebAssembly), live preview, and collaboration tools.
 
+In the browser workbench, select `main.py` and click **Run Python** to see the program’s output. Select `main.go` to edit Go with syntax highlighting; Go execution is not supported. Both files keep their edits while you switch between them in the current session.
+
 ![Scrollforge IDE](./docs/screenshot.png)
 
 ## 📋 Table of Contents
